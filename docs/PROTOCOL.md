@@ -49,7 +49,12 @@ Helper: Node 24 HTTP server bound to `127.0.0.1`, port `8765` (env `PORT` overri
 end of each track; 30 s paused or nothing playing; 60 s in night mode; none while the page is hidden. One coalesced
 re-poll 600 ms after user commands; one poll when the helper's audio switches silent ↔ sound (held 1.5 s, at most
 every 5 s). `GET /me/library/contains` once per track. Queue / playlists / library only while the record box is
-open (cached 60 s); search one request per query (`type=track,album,artist,playlist&limit=10`, cached 5 min). During
+open (cached 60 s); search one request per query (`type=track,album,artist,playlist&limit=10`, cached 5 min). The
+search tab's landing (empty query, `public/js/home.js`) sends at most 4 requests when it is shown, one per row, each
+cached 10 min: `GET /me/player/recently-played?limit=50`, `GET /me/top/tracks?time_range=short_term&limit=20` (scope
+`user-top-read`; skipped when the stored token lacks it, a 403 scope answer is cached as the re-login card),
+`GET /me/playlists?limit=20`, `GET /me/albums?limit=20`; nothing while blocked, a failed row is retried on the next
+open. During
 a 429 block nothing is sent (polls and commands); commands show "Spotify 요청 한도에 걸렸어요. 약 N분 뒤에 다시 돼요".
 MPRIS (below, `public/js/lib/mpris.js`): a track or play/pause change reported by the desktop app is shown at once
 and confirmed by one coalesced poll 700 ms later, at most one MPRIS-triggered poll per 3 s, none while blocked or

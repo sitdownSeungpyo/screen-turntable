@@ -6,6 +6,8 @@ import { clamp, damp, easeInOutCubic, easeOutQuad, easeInCubic, wrapAngle, TAU }
 
 export const SPIN_UP_MS = 1200;
 export const SPIN_DOWN_MS = 2500;
+export const HAND_SPIN_UP_MS = 500; // let go after a hand hold: the running motor brings the record back fast
+export const HAND_STOP_MS = 150; // grabbed: the record slips this long under the hand, then stands still
 export const DROP_MS = 300;
 export const RAISE_MS = 160;
 export const SWAP_OUT_MS = 520;
@@ -39,6 +41,8 @@ export class Deck {
     this.flash = 0;
     this.flashR = 0;
     this.lastTouchAt = 0;
+    this.handHold = false; // playback paused by a hand on the record: the stylus stays in the groove
+    this.fastSpinUntil = 0; // the next spin-up before this time uses HAND_SPIN_UP_MS
   }
 
   get rpm() {
@@ -59,7 +63,12 @@ export class Deck {
     if (this._ramp.to === to) return;
     const from = this.motor;
     const span = Math.abs(to - from);
-    this._ramp = { from, to, t0: now, dur: Math.max(1, (to > from ? SPIN_UP_MS : SPIN_DOWN_MS) * span) };
+    let ms = SPIN_DOWN_MS;
+    if (to > from) {
+      ms = now < this.fastSpinUntil ? HAND_SPIN_UP_MS : SPIN_UP_MS;
+      this.fastSpinUntil = 0;
+    }
+    this._ramp = { from, to, t0: now, dur: Math.max(1, ms * span) };
   }
 
   _updateMotor(now) {
@@ -72,7 +81,7 @@ export class Deck {
   // ---- scratch ------------------------------------------------------------
 
   beginScratch(pointerAngle, posMs, now) {
-    this.scratch = { last: pointerAngle, posMs, vel: 0, lastT: now, total: 0 };
+    this.scratch = { last: pointerAngle, posMs, vel: 0, lastT: now, total: 0, slip: this.omega };
     this.motor = 0;
     this._ramp = { from: 0, to: 0, t0: now, dur: 1 };
   }
@@ -193,8 +202,13 @@ export class Deck {
     this._updateMotor(now);
     const w = this._omegaFull() * this.motor;
     if (this.scratch) {
-      this.omega = this.scratch.vel;
-      if (now - this.scratch.lastT > 60) this.scratch.vel *= 0.8;
+      const sc = this.scratch;
+      if (sc.slip) {
+        this.angle += sc.slip * dt;
+        sc.slip = Math.abs(sc.slip) < 0.05 ? 0 : sc.slip * Math.exp((-3000 * dt) / HAND_STOP_MS);
+      }
+      this.omega = sc.vel + sc.slip;
+      if (now - sc.lastT > 60) sc.vel *= 0.8;
     } else {
       this.angle = (this.angle + w * dt) % TAU;
       this.omega = w;
@@ -228,7 +242,7 @@ export class Deck {
       const far = Math.abs(delta) > 0.035;
       if (toRest) liftTarget = Math.abs(delta) > 0.01 ? 1 : 0;
       else if (far) liftTarget = 1;
-      else liftTarget = s.isPlaying ? 0 : 1;
+      else liftTarget = s.isPlaying || this.handHold ? 0 : 1;
       // lift first, then swing; small changes glide in the groove
       if (far) {
         if (arm.lift >= 0.85) arm.theta = damp(arm.theta, target, 5, dt);

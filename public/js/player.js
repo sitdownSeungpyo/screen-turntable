@@ -432,6 +432,14 @@ export class SpotifyPlayer extends Emitter {
     this._seekT.flush();
   }
 
+  /** Move the shown position only (record turned by hand while a hold keeps it paused); nothing is sent. */
+  scrub(ms) {
+    if (!this.state.track) return;
+    this._stamp(Math.round(clamp(ms, 0, Math.max(0, this.durationMs - 500))));
+    this._hold.seekUntil = performance.now() + HOLD_MS;
+    this.emit('state', this.state);
+  }
+
   async _sendSeek(pos) {
     this._hold.seekUntil = performance.now() + HOLD_MS;
     try {

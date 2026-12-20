@@ -17,6 +17,12 @@ export const FLING = {
   minHoriz: 0.6, // |dx| >= minHoriz * |dy|
 };
 
+/** A hand resting on the spinning record: press and keep still this long and the record stops (playback pauses). */
+export const HOLD = {
+  ms: 220, // still time after the press
+  tolPx: 6, // max distance from the press point while waiting
+};
+
 /**
  * samples: [{t, x, y}] in chronological order (ms, px).
  * center: {x, y} spindle (only used for the reported angular sweep).
@@ -109,5 +115,19 @@ export function mayStillFling(samples, cfg = FLING) {
   const g = analyzeGesture(samples, null);
   if (g.dur > cfg.maxDuration) return false;
   if (g.pathLen > 20 && (g.straightness < cfg.minStraightness * 0.95 || g.heading > cfg.maxHeading * 1.2)) return false;
+  return true;
+}
+
+/** Has the pointer stayed within cfg.tolPx of where it went down? (A hold, not a scratch or fling.) */
+export function isStill(samples, cfg = HOLD) {
+  const n = samples.length;
+  if (n < 2) return true;
+  const a = samples[0];
+  const max2 = cfg.tolPx * cfg.tolPx;
+  for (let i = 1; i < n; i++) {
+    const dx = samples[i].x - a.x;
+    const dy = samples[i].y - a.y;
+    if (dx * dx + dy * dy > max2) return false;
+  }
   return true;
 }

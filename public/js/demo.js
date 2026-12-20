@@ -1,7 +1,7 @@
 // Demo mode (?demo=1): a fake, in-memory Spotify Web API behind the real
 // SpotifyPlayer, generated album art, and synthetic 120 BPM audio frames.
 // ?demo=1&empty=1 starts with no active device / nothing playing.
-// ?demo=1&noscope=1 answers library/playlist writes with 403 "Insufficient client scope".
+// ?demo=1&noscope=1 answers library/playlist writes and top items with 403 "Insufficient client scope".
 // Rate limit: lpDemo.player.fake.next429 = <seconds> makes the next request answer 429 with that Retry-After.
 
 import { SpotifyPlayer } from './player.js';
@@ -112,7 +112,21 @@ class FakeSpotify {
       const list = this.liked.slice(3 + i * 2, 3 + i * 2 + 6);
       this.playlists.push({ id: `demo-mix-${i + 1}`, name: `데일리 믹스 ${i + 1}`, owner: 'demo-user', tracks: list });
     }
-    this.history = ['demo-t3', 'demo-e1', 'demo-t5', 'demo-t8'];
+    // Recently played with the context each play came from (null = none); repeats exercise the landing's dedupe.
+    this.history = [
+      { id: 'demo-t3', ctx: 'spotify:playlist:demo-pl-1' },
+      { id: 'demo-e1', ctx: null },
+      { id: 'demo-t5', ctx: 'spotify:album:demo-alb-2' },
+      { id: 'demo-t1', ctx: 'spotify:playlist:demo-pl-1' },
+      { id: 'demo-t8', ctx: 'spotify:artist:demo-art-3' },
+      { id: 'demo-t6', ctx: null },
+      { id: 'demo-t2', ctx: 'spotify:playlist:demo-pl-3' },
+      { id: 'demo-t4', ctx: 'spotify:playlist:37i9dQZF1DXdemoEditorial' },
+      { id: 'demo-t9', ctx: 'spotify:album:demo-alb-3' },
+      { id: 'demo-l5', ctx: 'spotify:user:demo-user:collection' },
+    ];
+    this.top = ['demo-t4', 'demo-t2', 'demo-l7', 'demo-t7', 'demo-t1', 'demo-l12', 'demo-t5', 'demo-l3', 'demo-t8', 'demo-t6', 'demo-l20', 'demo-t3'];
+    this.savedAlbums = [1, 0, 2];
     this.volume = 62;
     this.deviceActive = !empty;
     this.list = CORE.map((c) => c[0]);
@@ -140,7 +154,7 @@ class FakeSpotify {
     const a = ALBUMS[t.album];
     return {
       type: 'track', id: t.id, uri: `spotify:track:${t.id}`, name: t.name, duration_ms: t.dur,
-      artists: [{ name: a.artist }],
+      artists: [{ id: `demo-art-${t.album + 1}`, uri: `spotify:artist:demo-art-${t.album + 1}`, name: a.artist }],
       album: { id: a.id, uri: `spotify:album:${a.id}`, name: a.name, release_date: a.date, total_tracks: a.tracks, images: t.noImage ? [] : this.image(t.album) },
     };
   }
@@ -175,7 +189,7 @@ class FakeSpotify {
     }
   }
   pushHistory(id) {
-    this.history = [id, ...this.history.filter((h) => h !== id)].slice(0, 30);
+    this.history = [{ id, ctx: this.contextUri }, ...this.history.filter((h) => h.id !== id)].slice(0, 30);
   }
   load(list, index, contextUri) {
     this.list = list;
@@ -349,7 +363,17 @@ class FakeSpotify {
         return { currently_playing: id ? this.rawTrack(id) : null, queue };
       }
       case 'GET /me/player/recently-played':
-        return { items: this.history.map((id, i) => ({ track: this.rawTrack(id), played_at: new Date(Date.now() - i * 240000).toISOString() })) };
+        return {
+          items: this.history.slice(0, Number(q.limit) || 20).map((h, i) => ({
+            track: this.rawTrack(h.id), played_at: new Date(Date.now() - i * 240000).toISOString(),
+            context: h.ctx ? { type: h.ctx.split(':')[1] === 'user' ? 'collection' : h.ctx.split(':')[1], uri: h.ctx } : null,
+          })),
+        };
+      case 'GET /me/top/tracks':
+        this.scopeCheck();
+        return this.page(this.top, q, (id) => this.rawTrack(id));
+      case 'GET /me/albums':
+        return this.page(this.savedAlbums, q, (ai) => ({ added_at: '2026-11-20T00:00:00Z', album: this.rawAlbum(ai) }));
       case 'GET /me/playlists':
         return this.page(this.playlists, q, (p) => this.rawPlaylist(p));
       case 'GET /me/tracks':

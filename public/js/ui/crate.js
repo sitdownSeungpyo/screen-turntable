@@ -4,11 +4,16 @@
 // "턴테이블에 올리기" or drag it up onto the record.
 // "검색" tab: one Spotify search per query (debounced, min 2 chars, cached),
 // results grouped 곡 / 앨범 / 아티스트 / 플레이리스트 in the same sleeve row.
+// Until a query is typed it shows a landing (home.js): headed rows of sleeves
+// (최근 들은 음악 / 자주 듣는 곡 / 내 플레이리스트 / 저장한 앨범), scrolled
+// sideways; arrows move the focus (up / down between rows, up from the first
+// row back into the field), Enter picks, Enter again plays.
 
 import { proxied } from '../spotify.js';
 import { hashString } from '../lib/util.js';
 import { POLL } from '../lib/schedule.js';
 import { friendlyError, blockedMessage } from '../player.js';
+import { HomeFeed } from '../home.js';
 
 const TABS = [
   ['queue', '지금 대기열'],
@@ -26,6 +31,7 @@ const GROUPS = [
 const WINDOW = 9; // sleeves rendered on each side of the focus
 const SEARCH_DEBOUNCE_MS = 500;
 const SEARCH_MIN_CHARS = 2;
+const SCOPE_ITEM = { kind: 'relogin', name: '자주 듣는 곡', sub: '새 권한이 필요해요. 다시 로그인하면 볼 수 있어요' };
 
 export class Crate {
   /** app: {player, loadFromCrate(fn), getLayout(), onOpenChange(open)} */
@@ -43,6 +49,11 @@ export class Crate {
     this._wheelAcc = 0;
     // search: q = query of the shown results, results = {track, album, artist, playlist}
     this.srch = { q: '', results: null, group: 'track', timer: null, ctrl: null, seq: 0 };
+    // landing: hv = the focused row as a view ({kind:'home', items, focus}), row = its index
+    this.home = new HomeFeed(this.player);
+    this.hv = { kind: 'home', items: [], next: null, focus: 0, row: 0 };
+    this.homeRows = [];
+    this.homeBuilt = -1;
     this._build();
     this.handle.addEventListener('click', () => this.toggle());
     this.player.on('track', () => {
@@ -76,6 +87,7 @@ export class Crate {
           <div class="crate-row"></div>
           <div class="crate-msg"></div>
         </div>
+        <div class="crate-home" aria-label="내 음악"></div>
         <div class="crate-detail" aria-live="polite">
           <div class="cd-text"><div class="cd-title"></div><div class="cd-sub"></div></div>
           <div class="cd-actions"></div>
@@ -91,6 +103,8 @@ export class Crate {
     this.cdSub = $('.cd-sub');
     this.cdActions = $('.cd-actions');
     this.searchBar = $('.crate-search');
+    this.homeEl = $('.crate-home');
+    this.homeEl.addEventListener('pointerdown', (e) => this._onHomeDown(e));
     this.input = $('.cs-input');
     this.input.addEventListener('input', () => this._onSearchInput());
     this.input.addEventListener('keydown', (e) => this._onSearchKey(e));
@@ -142,6 +156,7 @@ export class Crate {
     this.selected = false;
     this.root.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
     if (tab === 'search') {
+      this._homeTried = false;
       if (!this.views.search) {
         this.views.search = { kind: 'search', items: [], next: null, focus: 0, loading: false, error: null, loadedAt: 0 };
       }
@@ -163,13 +178,16 @@ export class Crate {
 
   _onSearchInput() {
     clearTimeout(this.srch.timer);
+    this.srch.timer = null;
     const q = this.input.value.trim();
     if (q.length < SEARCH_MIN_CHARS) {
+      if (!this._wasHome) this._homeTried = false;
       this._cancelSearch();
       this._showResults('', null);
       return;
     }
     this.srch.timer = setTimeout(() => this.runSearch(q), SEARCH_DEBOUNCE_MS);
+    if (this._wasHome) this.render(); // the landing gives way to "찾는 중…" at once
   }
 
   _onSearchKey(e) {
@@ -199,6 +217,7 @@ export class Crate {
 
   /** One request per query; a newer query cancels the one in flight. */
   async runSearch(q, force = false) {
+    this.srch.timer = null;
     const v = this.views.search;
     if (!v || (!force && q === this.srch.q && this.srch.results && !v.error)) return;
     this._cancelSearch();
@@ -259,7 +278,223 @@ export class Crate {
   }
 
   get view() {
-    return this.sub || this.views[this.tab];
+    if (this.sub) return this.sub;
+    return this._isHome() ? this.hv : this.views[this.tab];
+  }
+
+  // ---- search landing ------------------------------------------------------------
+
+  /** The search tab with no query (fewer than 2 characters) shows the landing. */
+  _isHome() {
+    return this.tab === 'search' && !this.sub && this.input.value.trim().length < SEARCH_MIN_CHARS;
+  }
+
+  /**
+   * Fetch stale rows (≤ 4 requests, cached 10 min; nothing while rate-limited).
+   * Once each time the landing is entered (failed rows wait for the next time or "다시 시도").
+   */
+  _ensureHome(force = false) {
+    const h = this.home;
+    if (h.loading || (this._homeTried && !force)) return;
+    this._homeTried = true;
+    if (h.isFresh() && !h.blocked) return;
+    const v = h.version;
+    h.load().then(() => {
+      if (h.version !== v && this.isOpen && this._isHome()) this.render();
+    });
+  }
+
+  /** Rows that are shown: non-empty ones and the re-login card. */
+  _visibleRows() {
+    return this.home.rows().filter((r) => r.items.length || r.state === 'scope');
+  }
+
+  _setHomeFocus(r, c) {
+    const rows = this.homeRows;
+    if (!rows.length) {
+      this.hv.items = [];
+      this.hv.focus = 0;
+      return;
+    }
+    this.hv.row = Math.max(0, Math.min(rows.length - 1, r));
+    const row = rows[this.hv.row];
+    this.hv.items = row.state === 'scope' ? [SCOPE_ITEM] : row.items;
+    this.hv.focus = Math.max(0, Math.min(this.hv.items.length - 1, c));
+  }
+
+  _homeMove(dr, dc) {
+    if (!this.homeRows.length) return;
+    const r = this.hv.row + dr;
+    if (r >= this.homeRows.length) return;
+    this.selected = false;
+    if (r < 0) {
+      this.render();
+      this.input.focus({ preventScroll: true });
+      return;
+    }
+    this._setHomeFocus(r, this.hv.focus + dc);
+    this.render();
+  }
+
+  _renderHome() {
+    const h = this.home;
+    const el = this.homeEl;
+    if (this.homeBuilt !== h.version || !el.firstChild) {
+      this.homeBuilt = h.version;
+      this.homeRows = this._visibleRows();
+      el.textContent = '';
+      if (!this.homeRows.length && h.loading) {
+        el.appendChild(this._skeleton());
+      }
+      this.homeRows.forEach((row, r) => {
+        const sec = document.createElement('section');
+        sec.className = 'ch-sec';
+        const h3 = document.createElement('h3');
+        h3.textContent = row.title;
+        const strip = document.createElement('div');
+        strip.className = 'ch-row';
+        const items = row.state === 'scope' ? [SCOPE_ITEM] : row.items;
+        items.forEach((it, c) => strip.appendChild(this._tile(it, r, c)));
+        sec.append(h3, strip);
+        el.appendChild(sec);
+      });
+      const note = this._homeNote();
+      if (note) el.appendChild(note);
+      this._setHomeFocus(this.hv.row, this.hv.focus);
+    }
+    for (const t of el.querySelectorAll('.lt.focus')) t.classList.remove('focus', 'lifted');
+    const cur = el.querySelector(`.lt[data-r="${this.hv.row}"][data-c="${this.hv.focus}"]`);
+    if (cur) {
+      cur.classList.add('focus');
+      cur.classList.toggle('lifted', this.selected);
+      this._reveal(cur);
+    }
+  }
+
+  _skeleton() {
+    const frag = document.createDocumentFragment();
+    for (let r = 0; r < 2; r++) {
+      const sec = document.createElement('section');
+      sec.className = 'ch-sec skel';
+      sec.innerHTML = `<h3>&nbsp;</h3><div class="ch-row">${'<div class="lt skel"><div class="sleeve"></div></div>'.repeat(8)}</div>`;
+      frag.appendChild(sec);
+    }
+    return frag;
+  }
+
+  /** One quiet line: rate-limit block, or rows that failed (with a retry). */
+  _homeNote() {
+    const h = this.home;
+    const failed = h.rows().some((r) => r.state === 'error');
+    let text = '';
+    if (h.blocked) text = h.blocked;
+    else if (failed && !h.loading) text = this.homeRows.length ? '일부 목록을 불러오지 못했어요' : '목록을 불러오지 못했어요';
+    else if (!this.homeRows.length && !h.loading && h.hasData()) text = '아직 들은 음악이 없어요. 위에서 검색해 보세요';
+    if (!text) return null;
+    const p = document.createElement('p');
+    p.className = 'ch-note';
+    p.textContent = text;
+    if (failed && !h.blocked) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = '다시 시도';
+      b.addEventListener('click', () => {
+        this._ensureHome(true);
+        this.render();
+      });
+      p.appendChild(b);
+    }
+    return p;
+  }
+
+  _tile(it, r, c) {
+    const t = document.createElement('div');
+    t.className = 'lt';
+    t.dataset.r = String(r);
+    t.dataset.c = String(c);
+    if (it === SCOPE_ITEM) {
+      t.classList.add('lt-scope');
+      t.innerHTML = '<div class="lt-card"><span>다시 로그인하면 볼 수 있어요</span></div>';
+      return t;
+    }
+    const s = this._sleeveEl(it, c);
+    const name = document.createElement('div');
+    name.className = 'lt-name';
+    name.textContent = it.name || '';
+    t.append(s, name);
+    return t;
+  }
+
+  /** Scroll a tile into view inside its row and the landing (not the panel). */
+  _reveal(tile) {
+    const strip = tile.parentElement;
+    const pad = 26;
+    const l = tile.offsetLeft; // .ch-row is the offsetParent
+    if (l - pad < strip.scrollLeft) strip.scrollLeft = Math.max(0, l - pad);
+    else if (l + tile.offsetWidth + pad > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = l + tile.offsetWidth + pad - strip.clientWidth;
+    const sec = strip.parentElement;
+    const top = sec.offsetTop;
+    const box = this.homeEl;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (top + sec.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + sec.offsetHeight - box.clientHeight;
+  }
+
+  /** Tap: focus, tap again picks / plays. Mouse drag sideways scrolls the row, upwards onto the record plays. */
+  _onHomeDown(e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest('button')) return;
+    const tile = e.target.closest('.lt');
+    const strip = e.target.closest('.ch-row');
+    if (!tile || tile.classList.contains('skel')) return;
+    const r = Number(tile.dataset.r);
+    const c = Number(tile.dataset.c);
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const left0 = strip ? strip.scrollLeft : 0;
+    const mouse = e.pointerType !== 'touch'; // touch pans natively (touch-action), so only mouse/pen drag here
+    let mode = null; // 'scroll' | 'lift'
+    let ghost = null;
+    const box = this.homeEl;
+    const move = (ev) => {
+      const dx = ev.clientX - sx;
+      const dy = ev.clientY - sy;
+      if (!mode && Math.hypot(dx, dy) > 10) {
+        const it = this.homeRows[r] && this.homeRows[r].items[c];
+        mode = mouse && it && dy < -10 && -dy > Math.abs(dx) * 0.6 ? 'lift' : 'scroll';
+        if (mouse) box.setPointerCapture(e.pointerId);
+        if (mode === 'lift') {
+          this.selected = false;
+          this._setHomeFocus(r, c);
+          this.render();
+          ghost = this._ghost(tile.querySelector('.sleeve'), ev);
+        }
+      }
+      if (mode === 'scroll' && mouse && strip) strip.scrollLeft = left0 - dx;
+      else if (mode === 'lift' && ghost) {
+        ghost.style.transform = `translate(${ev.clientX}px, ${ev.clientY}px) translate(-50%, -50%) rotate(${dx * 0.02}deg)`;
+        ghost.classList.toggle('over', this._overTurntable(ev.clientX, ev.clientY));
+      }
+    };
+    const up = (ev) => {
+      box.removeEventListener('pointermove', move);
+      box.removeEventListener('pointerup', up);
+      box.removeEventListener('pointercancel', up);
+      if (mode === 'lift' && ghost) {
+        const ok = ev.type === 'pointerup' && this._overTurntable(ev.clientX, ev.clientY);
+        ghost.remove();
+        if (ok) this._playItemOrPlaylist(this.hv, this.hv.focus);
+        return;
+      }
+      if (mode || ev.type !== 'pointerup') return;
+      if (this.hv.row !== r || this.hv.focus !== c) {
+        this.selected = false;
+        this._setHomeFocus(r, c);
+        this.render();
+      } else this._select();
+    };
+    box.addEventListener('pointermove', move);
+    box.addEventListener('pointerup', up);
+    box.addEventListener('pointercancel', up);
   }
 
   // ---- data ----------------------------------------------------------------
@@ -360,11 +595,20 @@ export class Crate {
 
   render() {
     if (!this.isOpen) return;
-    const v = this.view;
     const searching = this.tab === 'search' && !this.sub;
+    const home = this._isHome();
+    this._wasHome = home;
     this.subBar.classList.toggle('hidden', !this.sub);
     this.searchBar.classList.toggle('hidden', !searching);
     this.panel.classList.toggle('searching', searching);
+    this.panel.classList.toggle('home', home);
+    if (home) {
+      this._ensureHome();
+      this._renderHome();
+      this._detail(this.hv);
+      return;
+    }
+    const v = this.view;
     if (searching) {
       const r = this.srch.results;
       this.root.querySelectorAll('[data-group]').forEach((b) => {
@@ -382,7 +626,7 @@ export class Crate {
     if (v && v.error === 'not_own') msg = '다른 사용자의 플레이리스트는 트랙 목록을 볼 수 없어요. 통째로 재생은 할 수 있어요.';
     else if (searching && v && v.error) msg = v.error;
     else if (v && v.error) msg = `불러오지 못했어요 (${v.error})`;
-    else if (searching && v && v.loading) msg = '찾는 중…';
+    else if (searching && v && (v.loading || this.srch.timer)) msg = '찾는 중…';
     else if (v && v.loading && !n) msg = '불러오는 중…';
     else if (searching && !this.srch.results) msg = '듣고 싶은 곡이나 아티스트를 입력해 보세요';
     else if (searching && !n) msg = '결과가 없어요';
@@ -445,20 +689,21 @@ export class Crate {
     const lines = [];
     if (it && it.current) lines.push('지금 재생 중');
     if (it && it.sub) lines.push(it.sub);
-    if (it && it.kind === 'playlist') lines.push(it.own ? `${it.total}곡` : `${it.total}곡, 다른 사용자의 플레이리스트`);
+    if (it && it.kind === 'playlist') lines.push(it.own !== false ? `${it.total}곡` : `${it.total}곡, 다른 사용자의 플레이리스트`);
     this.cdSub.textContent = lines.join('\n');
     let html = '';
     if (it && it.kind === 'more') html = '<button type="button" data-act="more">더 불러오기</button>';
+    else if (it && it.kind === 'relogin') html = '<button type="button" class="primary" data-act="relogin">다시 로그인</button>';
     else if (it && this.selected) {
       if (it.kind === 'album' || it.kind === 'artist') {
         html = `<button type="button" class="primary" data-act="context">${it.kind === 'album' ? '앨범 재생' : '아티스트 재생'}</button>`;
       } else if (it.kind === 'playlist') {
         html = '<button type="button" class="primary" data-act="whole">통째로 재생</button>';
-        if (it.own) html += '<button type="button" data-act="open">트랙 보기</button>';
+        if (it.own !== false) html += '<button type="button" data-act="open">트랙 보기</button>';
         else html += '<small>다른 사용자의 플레이리스트는 통째로만 재생할 수 있어요</small>';
       } else {
         html = '<button type="button" class="primary" data-act="play">턴테이블에 올리기</button>';
-        html += v.kind === 'search' ? '<button type="button" data-act="queue">대기열에 추가</button>' : '<small>레코드 위로 끌어다 놓아도 돼요</small>';
+        html += v.kind === 'search' || v.kind === 'home' ? '<button type="button" data-act="queue">대기열에 추가</button>' : '<small>레코드 위로 끌어다 놓아도 돼요</small>';
       }
     } else if (it) {
       html = '<small>한 번 더 누르거나 Enter를 누르면 꺼내요</small>';
@@ -493,6 +738,18 @@ export class Crate {
   /** Keyboard while open. Returns true if handled. */
   onKey(e) {
     if (!this.isOpen) return false;
+    if (this._isHome()) {
+      const d = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
+      if (d && d[0] === 1 && this.selected) {
+        this.selected = false;
+        this.render();
+        return true;
+      }
+      if (d) {
+        this._homeMove(d[0], d[1]);
+        return true;
+      }
+    }
     switch (e.key) {
       case 'ArrowLeft':
         this.focusBy(-1);
@@ -533,8 +790,8 @@ export class Crate {
     if (!v) return;
     const it = this._item(v, v.focus);
     if (!it) return;
-    if (it.kind === 'more') {
-      this._act('more');
+    if (it.kind === 'more' || it.kind === 'relogin') {
+      this._act(it.kind);
       return;
     }
     if (this.selected) {
@@ -561,6 +818,12 @@ export class Crate {
       this.load('tracks', true, it);
     } else if (act === 'play' || act === 'context') this._playItem(v, i);
     else if (act === 'queue') this.player.addToQueue(it.uri);
+    else if (act === 'relogin') {
+      // the notice line (hidden while the box is open) offers "다시 로그인"
+      this.close();
+      this.player.emit('scope');
+    }
+
   }
 
   _playPlaylist(pl) {
@@ -577,7 +840,7 @@ export class Crate {
     else if (v.kind === 'liked') fn = () => this.player.playUris(v.items.slice(i, i + 50).map((x) => x.uri));
     else if (it.kind === 'album' || it.kind === 'artist') fn = () => this.player.playContext(it.uri);
     // A searched track plays inside its album, so music goes on afterwards (like the Spotify app).
-    else if (v.kind === 'search' && it.track && it.track.albumUri) fn = () => this.player.playContext(it.track.albumUri, it.uri);
+    else if ((v.kind === 'search' || v.kind === 'home') && it.track && it.track.albumUri) fn = () => this.player.playContext(it.track.albumUri, it.uri);
     else if (v.kind === 'playlists' || it.kind === 'playlist') {
       this._playPlaylist(it);
       return;

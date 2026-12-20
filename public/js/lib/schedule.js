@@ -19,6 +19,7 @@ export const POLL = {
   AUDIO_MIN_GAP_MS: 5000, // at most one audio-triggered poll per this
   LIBRARY_CACHE_MS: 60000, // queue / playlists / library lists in the record box
   SEARCH_CACHE_MS: 5 * 60000, // search results by query
+  HOME_CACHE_MS: 10 * 60000, // search tab landing rows (recent / top / playlists / albums), one request per row
 };
 
 /**
