@@ -1161,6 +1161,14 @@ body.night .nt-scope {
   border-top: 1px solid rgba(var(--white), 0.14);
 }
 
+.st-ver {
+  display: block;
+  margin-top: 10px;
+  font-size: 11px;
+  text-align: right;
+  color: rgba(var(--white), 0.4);
+}
+
 /* ---- night ------------------------------------------------------------------ */
 
 .night {

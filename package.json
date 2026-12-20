@@ -1,6 +1,6 @@
 {
   "name": "lp-turntable",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Local helper for the LP turntable Spotify visualizer: static server, Spotify image proxy, PipeWire capture -> FFT/beat analysis -> WebSocket",
   "type": "module",

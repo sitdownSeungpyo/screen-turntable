@@ -3,13 +3,33 @@
 # 헬퍼를 통해 X11 창 관리자에 전체 화면을 요청한다(GNOME 상단 바·독까지 가림).
 # Chrome의 --kiosk/--start-fullscreen은 여기서 실제로 전체 화면이 되지 않고 전환만 꼬이게 해서 쓰지 않는다.
 # 전체 화면 켜기/끄기: F 키 또는 조작 막대의 버튼. 닫기: Ctrl+W 또는 Alt+F4.
+# 설정: 환경 변수가 우선, 없으면 설치 마법사가 쓴 ~/.config/lp-turntable/env (PORT, LPV_CHROME_PROFILE, LPV_BROWSER).
 set -u
+
+CONF="${XDG_CONFIG_HOME:-${HOME}/.config}/lp-turntable/env"
+if [[ -r "${CONF}" ]]; then
+  while IFS='=' read -r key val; do
+    case "${key}" in
+      PORT | LPV_CHROME_PROFILE | LPV_BROWSER) [[ -n "${!key:-}" ]] || printf -v "${key}" '%s' "${val}" ;;
+    esac
+  done <"${CONF}"
+fi
 
 PORT="${PORT:-8765}"
 URL="http://127.0.0.1:${PORT}/"
 ORIGIN="http://127.0.0.1:${PORT}"
 PROFILE="${LPV_CHROME_PROFILE:-${HOME}/.local/share/lp-turntable/chrome-profile}"
-CHROME="/usr/bin/google-chrome"
+
+CHROME="${LPV_BROWSER:-}"
+if [[ -z "${CHROME}" ]]; then
+  for b in google-chrome google-chrome-stable chromium chromium-browser; do
+    if command -v "${b}" >/dev/null 2>&1; then CHROME="$(command -v "${b}")"; break; fi
+  done
+fi
+if [[ -z "${CHROME}" ]]; then
+  echo "Chrome이나 Chromium을 찾지 못했습니다 (google-chrome, chromium). LPV_BROWSER로 경로를 지정할 수 있습니다." >&2
+  exit 1
+fi
 
 # Ask the helper to make the app window(s) fullscreen; true once it reports fullscreen:true.
 fullscreen() {

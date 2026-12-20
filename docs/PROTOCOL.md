@@ -9,7 +9,8 @@ Helper: Node 24 HTTP server bound to `127.0.0.1`, port `8765` (env `PORT` overri
   (e.g. `i.scdn.co`, `mosaic.scdn.co`, `image-cdn-ak.spotifycdn.com`). Others → 400. Max 5 MB, 8 s timeout,
   in-memory LRU of 64 entries, passes `Content-Type`, `Cache-Control: max-age=86400`. Same-origin, so the frontend
   can read pixels from `<canvas>`.
-- `GET /api/health` → `{"ok":true,"capture":"running"|"idle"|"error","clients":N,"mpris":"connected"|"absent"}`
+- `GET /api/health` → `{"ok":true,"version":"0.0.1","capture":"running"|"idle"|"error","clients":N,"mpris":"connected"|"absent"}`
+  (`version`: `package.json` version of the running helper, `"unknown"` if unreadable).
   (`mpris`: whether an MPRIS bridge is connected to the helper's socket, see below).
 - `GET /api/window` → `{"ok":true,"windows":N,"fullscreen":bool}` — the kiosk app window(s) as the X11 window
   manager sees them: WM_CLASS instance `127.0.0.1` whose `_NET_WM_PID` (or that process's group leader) is a Chrome

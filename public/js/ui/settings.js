@@ -29,6 +29,7 @@ export class Settings {
           <button type="button" id="stLogout"></button>
           <button type="button" id="stReset">Client ID 재설정</button>
         </div>
+        <small class="st-ver" id="stVer"></small>
       </div>`;
     const $ = (s) => this.root.querySelector(s);
     this.delay = $('#stDelay');
@@ -50,6 +51,12 @@ export class Settings {
     this.root.addEventListener('pointerdown', (e) => {
       if (e.target === this.root) this.toggle(false);
     });
+    fetch('/api/health', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((h) => {
+        if (h && typeof h.version === 'string') $('#stVer').textContent = `LP 턴테이블 v${h.version}`;
+      })
+      .catch(() => {});
     prefs.on('change', () => this.sync());
     this.sync();
   }

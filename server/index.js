@@ -17,6 +17,13 @@ import { startMprisServer, defaultMprisSock, absentEvent } from './mpris.js';
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT) || 8765;
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, '..', 'package.json'), 'utf8')).version || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+})();
 const STOP_DELAY_MS = 5000; // keep capturing this long after the last client leaves
 // pw-record delivers one graph quantum per chunk (2048 samples ~ 43 ms on Bluetooth), i.e. bursts of
 // 2-3 frames. Frames are re-emitted at their own `t` + PACE_MS so clients receive a steady ~60 fps.
@@ -224,7 +231,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/api/health') {
     const body = JSON.stringify({
-      ok: true, capture: capture.state, clients: wss.clients.size, mpris: mpris.connected() ? 'connected' : 'absent',
+      ok: true, version: VERSION, capture: capture.state, clients: wss.clients.size, mpris: mpris.connected() ? 'connected' : 'absent',
     });
     return send(res, 200, 'application/json; charset=utf-8', body, { 'Cache-Control': 'no-store' });
   }
