@@ -12,6 +12,7 @@ import { handleImageProxy } from './imgproxy.js';
 import { isAllowedHost, isAllowedOrigin, isAllowedFetch } from './hostcheck.js';
 import { getWindowState, setFullscreen } from './window.js';
 import { handleSpotifyProxy, spotifyStatus } from './spotifyproxy.js';
+import { startMprisServer, defaultMprisSock, absentEvent } from './mpris.js';
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT) || 8765;
@@ -25,6 +26,8 @@ const CAPTURE_ENABLED = process.env.LPV_CAPTURE !== '0';
 const GAP_FILL_MS = 150; // no PCM for this long (sink suspended/paused) => feed silence
 const MAX_WS_BUFFER = 1 << 20;
 const MAX_POST_BYTES = 1024;
+// Unix socket the MPRIS bridge (server/mpris-bridge.py, lp-turntable-mpris.service) connects to.
+const MPRIS_SOCK = process.env.LPV_MPRIS_SOCK || defaultMprisSock();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -220,7 +223,9 @@ const server = http.createServer((req, res) => {
     return send(res, 405, 'text/plain', 'method not allowed\n', { Allow: 'GET, HEAD' });
   }
   if (url.pathname === '/api/health') {
-    const body = JSON.stringify({ ok: true, capture: capture.state, clients: wss.clients.size });
+    const body = JSON.stringify({
+      ok: true, capture: capture.state, clients: wss.clients.size, mpris: mpris.connected() ? 'connected' : 'absent',
+    });
     return send(res, 200, 'application/json; charset=utf-8', body, { 'Cache-Control': 'no-store' });
   }
   if (url.pathname === '/api/spotify-status') return sendJson(res, 200, spotifyStatus());
@@ -284,6 +289,7 @@ wss.on('connection', (ws) => {
   }
   if (!capture.wanted) startPipeline();
   ws.send(JSON.stringify({ type: 'status', ...capture.status() }));
+  ws.send(lastMpris);
   ws.on('close', () => {
     if (wss.clients.size > 0 || stopTimer) return;
     stopTimer = setTimeout(() => {
@@ -291,6 +297,20 @@ wss.on('connection', (ws) => {
       if (wss.clients.size === 0) stopPipeline();
     }, STOP_DELAY_MS);
   });
+});
+
+// ---------------------------------------------------------------- MPRIS (Spotify desktop app) -> page
+
+let lastMpris = JSON.stringify(absentEvent());
+const mpris = startMprisServer({
+  sockPath: MPRIS_SOCK,
+  log: (msg) => console.log(`[mpris] ${msg}`),
+  onEvent: (ev) => {
+    const text = JSON.stringify(ev);
+    if (text === lastMpris) return;
+    lastMpris = text;
+    broadcast(text);
+  },
 });
 
 // ---------------------------------------------------------------- lifecycle
@@ -312,6 +332,7 @@ async function shutdown(signal) {
   const force = setTimeout(() => process.exit(0), 3000);
   force.unref();
   clearTimeout(stopTimer);
+  mpris.close();
   for (const ws of wss.clients) ws.terminate();
   server.close();
   await stopPipeline();

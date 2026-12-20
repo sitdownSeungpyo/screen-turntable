@@ -12,6 +12,7 @@ import {
 } from './lib/normalize.js';
 import { ApiError } from './spotify.js';
 import { POLL, nextPollDelay } from './lib/schedule.js';
+import { MPRIS, decideMpris, mprisTrack } from './lib/mpris.js';
 
 const HOLD_MS = 1600; // keep optimistic values while Spotify catches up
 const THROTTLE_MS = 350; // seek / volume: at most one request per this
@@ -80,6 +81,10 @@ export class SpotifyPlayer extends Emitter {
     this._lastHintAt = 0;
     this._hold = { playUntil: 0, isPlaying: false, seekUntil: 0, volUntil: 0 };
     this._me = null;
+    this._inflight = 0; // user commands waiting for Spotify
+    this._mprisPrev = undefined; // last MPRIS event seen (undefined until the first one)
+    this._mprisPollAt = 0; // Date.now() of the last MPRIS-triggered poll (planned)
+    this._mprisGrace = null; // {until, oldUri, oldPlaying}: the state shown before the last MPRIS change
     this._cache = new Map(); // library lists, POLL.LIBRARY_CACHE_MS
     this._searchCache = new Map(); // query -> {at, res}, POLL.SEARCH_CACHE_MS
     this._onVis = () => {
@@ -122,11 +127,19 @@ export class SpotifyPlayer extends Emitter {
   _applyPoll(snap) {
     const now = performance.now();
     const s = this.state;
+    const g = this._mprisGrace;
+    this._mprisGrace = null;
+    if (g && now < g.until && (snap.track ? snap.track.uri : null) === g.oldUri && snap.isPlaying === g.oldPlaying) {
+      this._confirmMpris(); // the Web API has not caught up with the desktop app yet: keep its state, look once more
+      return;
+    }
     const wasPlaying = s.isPlaying;
     const localBefore = this.progressAt(now);
     const prevId = s.track ? s.track.id : null;
     const nextId = snap.track ? snap.track.id : null;
     const changed = prevId !== nextId;
+    // The first poll after an MPRIS-shown track brings the full details (year, album id).
+    const enriched = !changed && !!(s.track && s.track.fromMpris && snap.track);
     s.active = snap.active;
     s.track = snap.track;
     s.contextUri = snap.contextUri;
@@ -155,8 +168,49 @@ export class SpotifyPlayer extends Emitter {
       this._cache.delete('queue');
       this.emit('track', s.track);
       this.emit('saved', this.saved);
+    } else if (enriched) {
+      this.emit('track', s.track);
     }
     this.emit('state', s);
+  }
+
+  /**
+   * MPRIS event from the Spotify desktop app (helper WebSocket): show a track / play-state change at once,
+   * then confirm with one poll. Ignored while a user command is in flight or held (lib/mpris.js).
+   */
+  applyMpris(ev) {
+    const prev = this._mprisPrev;
+    this._mprisPrev = ev;
+    if (!this._running) return;
+    const s = this.state;
+    const now = performance.now();
+    const busy = this._inflight > 0 || now < this._hold.playUntil || now < this._hold.seekUntil;
+    const d = decideMpris({ ev, prev, shown: { trackUri: s.track ? s.track.uri : null, isPlaying: s.isPlaying }, busy });
+    if (d.confirm) this._mprisGrace = { until: now + MPRIS.GRACE_MS, oldUri: s.track ? s.track.uri : null, oldPlaying: s.isPlaying };
+    if (d.track) {
+      s.track = mprisTrack(ev, s.track);
+      s.active = true;
+      s.isPlaying = d.playing;
+      this._stamp(0);
+      this._cache.delete('queue');
+      this.emit('track', s.track);
+      this.emit('saved', this.saved);
+    } else if (d.playing !== null) {
+      this._stamp(this.progressAt(now));
+      s.isPlaying = d.playing;
+    }
+    if (d.track || d.playing !== null) this.emit('state', s);
+    if (d.confirm) this._confirmMpris();
+  }
+
+  /** One coalesced confirming poll after an MPRIS change: ~700 ms later, at most one per 3 s, none while blocked. */
+  _confirmMpris() {
+    if (this.blockedMs > 0) return;
+    const now = Date.now();
+    const at = Math.max(now + MPRIS.CONFIRM_MS, this._mprisPollAt + MPRIS.MIN_GAP_MS);
+    if (this._quickAt > now && this._quickAt <= at) return; // a re-poll is already coming sooner
+    this._mprisPollAt = at;
+    this._repoll(at - now);
   }
 
   // ---- polling -----------------------------------------------------------
@@ -311,6 +365,8 @@ export class SpotifyPlayer extends Emitter {
       optimistic();
       this.emit('state', this.state);
     }
+    this._inflight++;
+    this._mprisGrace = null;
     try {
       await this._withDevice(fn, mode);
       this._repoll();
@@ -322,6 +378,8 @@ export class SpotifyPlayer extends Emitter {
       if (!isRestriction(e)) this._report(e);
       this._repoll();
       return false;
+    } finally {
+      this._inflight--;
     }
   }
 

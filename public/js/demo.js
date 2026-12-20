@@ -141,7 +141,7 @@ class FakeSpotify {
     return {
       type: 'track', id: t.id, uri: `spotify:track:${t.id}`, name: t.name, duration_ms: t.dur,
       artists: [{ name: a.artist }],
-      album: { id: a.id, name: a.name, release_date: a.date, total_tracks: a.tracks, images: t.noImage ? [] : this.image(t.album) },
+      album: { id: a.id, uri: `spotify:album:${a.id}`, name: a.name, release_date: a.date, total_tracks: a.tracks, images: t.noImage ? [] : this.image(t.album) },
     };
   }
   idFromUri(uri) {
@@ -295,7 +295,12 @@ class FakeSpotify {
           const list = this.contextTracks(body.context_uri);
           if (!list || !list.length) throw new ApiError(404, '', 'Context not found');
           let idx = 0;
-          if (body.offset && body.offset.uri) idx = Math.max(0, list.indexOf(this.idFromUri(body.offset.uri)));
+          if (body.offset && body.offset.uri) {
+            const id = this.idFromUri(body.offset.uri);
+            // The demo's albums list only the core tracks; a filler track of that album starts it.
+            if (!list.includes(id) && this.tracks.has(id)) list.unshift(id);
+            idx = Math.max(0, list.indexOf(id));
+          }
           else if (body.offset && Number.isFinite(body.offset.position)) idx = body.offset.position;
           this.load(list, idx, body.context_uri);
         } else {

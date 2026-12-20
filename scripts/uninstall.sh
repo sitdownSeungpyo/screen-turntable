@@ -9,6 +9,7 @@ fi
 
 DEST="${HOME}/.local/share/lp-turntable"
 UNIT="${HOME}/.config/systemd/user/lp-turntable.service"
+MPRIS_UNIT="${HOME}/.config/systemd/user/lp-turntable-mpris.service"
 AUTOSTART="${HOME}/.config/autostart/lp-turntable-kiosk.desktop"
 APP="${HOME}/.local/share/applications/lp-turntable.desktop"
 
@@ -20,10 +21,11 @@ ask() { # ask "질문" -> 0 if yes; non-interactive => no
 }
 
 echo "==> 서비스 중지/비활성화"
+systemctl --user disable --now lp-turntable-mpris.service 2>/dev/null || true
 systemctl --user disable --now lp-turntable.service 2>/dev/null || true
-rm -f "${UNIT}"
+rm -f "${MPRIS_UNIT}" "${UNIT}"
 systemctl --user daemon-reload
-systemctl --user reset-failed lp-turntable.service 2>/dev/null || true
+systemctl --user reset-failed lp-turntable-mpris.service lp-turntable.service 2>/dev/null || true
 
 echo "==> 바탕화면 항목 삭제"
 rm -f "${AUTOSTART}" "${APP}"

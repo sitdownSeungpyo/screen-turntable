@@ -34,8 +34,10 @@ const STATUS_LABEL = {
 };
 
 export class App {
-  constructor({ demo = false, empty = false, noscope = false } = {}) {
+  constructor({ demo = false, empty = false, noscope = false, mpris = false } = {}) {
     this.demo = demo;
+    // Demo state is fake, so the real desktop app's MPRIS events only apply with ?demo=1&mpris=1 (testing).
+    this.useMpris = !demo || mpris;
     this.player = demo
       ? new DemoPlayer({ empty, noscope })
       : new SpotifyPlayer(createSpotifyApi((force, staleToken) => getAccessToken(force, staleToken)), { hasScope });
@@ -123,6 +125,7 @@ export class App {
       this._status();
       this._audioHint();
     });
+    if (this.useMpris) feed.on('mpris', (ev) => player.applyMpris(ev));
     setInterval(() => this._status(), 1000);
     this._status();
     feed.connect();

@@ -10,7 +10,7 @@ export function pickImage(images, target = 600) {
   return (ok || sorted[sorted.length - 1]).url;
 }
 
-/** Track or episode object -> {id, uri, type, name, artists, album, albumId, year, albumTracks, image, thumb, durationMs}. */
+/** Track or episode object -> {id, uri, type, name, artists, album, albumId, albumUri, year, albumTracks, image, thumb, durationMs}. */
 export function normalizeItem(item) {
   if (!item || typeof item !== 'object') return null;
   const type = item.type === 'episode' ? 'episode' : 'track';
@@ -18,6 +18,7 @@ export function normalizeItem(item) {
   let artists;
   let album;
   let albumId;
+  let albumUri = '';
   let date = '';
   let albumTracks = 0;
   if (type === 'episode') {
@@ -31,6 +32,7 @@ export function normalizeItem(item) {
     artists = (item.artists || []).map((a) => a && a.name).filter(Boolean).join(', ');
     album = (item.album && item.album.name) || '';
     albumId = (item.album && (item.album.id || item.album.name)) || '';
+    albumUri = (item.album && typeof item.album.uri === 'string' && item.album.uri.startsWith('spotify:album:') && item.album.uri) || '';
     date = (item.album && item.album.release_date) || '';
     albumTracks = (item.album && Number(item.album.total_tracks)) || 0;
   }
@@ -42,6 +44,7 @@ export function normalizeItem(item) {
     artists,
     album,
     albumId,
+    albumUri,
     year: /^\d{4}/.test(date) ? date.slice(0, 4) : '',
     albumTracks,
     image: pickImage(images, 600),

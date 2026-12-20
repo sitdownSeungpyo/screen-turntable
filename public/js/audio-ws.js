@@ -1,6 +1,7 @@
 // Audio analysis frames from the local helper (ws://<origin>/ws), buffered so
 // the renderer can show the frame for (now - visual delay), interpolated.
 // Synthetic frames (demo) are pushed through the same buffer.
+// "mpris" messages (Spotify desktop app state) are re-emitted as 'mpris' events.
 
 import { Emitter, clamp } from './lib/util.js';
 
@@ -64,6 +65,7 @@ export class AudioFeed extends Emitter {
       }
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'frame') this.push(msg, 'ws');
+      else if (msg.type === 'mpris') this.emit('mpris', msg);
       else if (msg.type === 'status') {
         this.capture = msg.capture || null;
         this.emit('status', this.status());

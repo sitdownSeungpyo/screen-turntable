@@ -576,6 +576,8 @@ export class Crate {
     else if (v.kind === 'queue') fn = () => this.player.playUris(v.items.slice(i).map((x) => x.uri));
     else if (v.kind === 'liked') fn = () => this.player.playUris(v.items.slice(i, i + 50).map((x) => x.uri));
     else if (it.kind === 'album' || it.kind === 'artist') fn = () => this.player.playContext(it.uri);
+    // A searched track plays inside its album, so music goes on afterwards (like the Spotify app).
+    else if (v.kind === 'search' && it.track && it.track.albumUri) fn = () => this.player.playContext(it.track.albumUri, it.uri);
     else if (v.kind === 'playlists' || it.kind === 'playlist') {
       this._playPlaylist(it);
       return;

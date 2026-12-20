@@ -39,7 +39,10 @@ export class Hud {
 
   setTrack(t) {
     const id = t ? t.id : null;
-    if (id === this._trackId) return;
+    if (id === this._trackId) {
+      if (t) this.year.textContent = t.year || ''; // the same track with full details (after an MPRIS preview)
+      return;
+    }
     this._trackId = id;
     this.info.classList.toggle('none', !t);
     this.empty.classList.toggle('hidden', !!t);

@@ -189,7 +189,7 @@ export class Renderer {
       this.wantKey = key;
       this.wantTrack = t;
       if (t) this.ensureArt(t);
-      if (t && prev && this.shownKey && !deck.swap && prev.albumId !== t.albumId) {
+      if (t && prev && this.shownKey && !deck.swap && prev.id !== t.id && prev.albumId !== t.albumId) {
         deck.startSwap('auto', LEFT, RIGHT, this.shownKey, now);
         deck.swapApiDone(now);
       }

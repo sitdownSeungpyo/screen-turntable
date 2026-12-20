@@ -8,7 +8,9 @@ import { showOnboarding } from './ui/onboarding.js';
 async function boot() {
   const params = new URLSearchParams(location.search);
   if (params.get('demo') === '1') {
-    const app = new App({ demo: true, empty: params.get('empty') === '1', noscope: params.get('noscope') === '1' });
+    const app = new App({
+      demo: true, empty: params.get('empty') === '1', noscope: params.get('noscope') === '1', mpris: params.get('mpris') === '1',
+    });
     window.lpDemo = app; // demo only: handle for manual inspection in devtools
     app.start();
     return;

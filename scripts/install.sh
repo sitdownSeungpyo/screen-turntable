@@ -11,6 +11,8 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="${HOME}/.local/share/lp-turntable"
 UNIT_DIR="${HOME}/.config/systemd/user"
 UNIT="${UNIT_DIR}/lp-turntable.service"
+MPRIS_UNIT="${UNIT_DIR}/lp-turntable-mpris.service"
+PYTHON="/usr/bin/python3"
 AUTOSTART="${HOME}/.config/autostart/lp-turntable-kiosk.desktop"
 APP="${HOME}/.local/share/applications/lp-turntable.desktop"
 NODE="/snap/bin/node"
@@ -58,6 +60,7 @@ ExecStart=${NODE} %h/.local/share/lp-turntable/server/index.js
 WorkingDirectory=%h/.local/share/lp-turntable
 Environment=PORT=${PORT}
 Environment=NODE_ENV=production
+Environment=LPV_MPRIS_SOCK=%t/lp-turntable/mpris.sock
 Restart=on-failure
 RestartSec=3
 KillMode=control-group
@@ -67,10 +70,43 @@ TimeoutStopSec=5
 WantedBy=default.target
 EOF
 
+# MPRIS bridge: Spotify desktop app -> helper, so changes made on another device show within ~1 s at no Web API
+# cost. Must run unconfined (system python3 started by the user manager): the Spotify snap only talks MPRIS to
+# unconfined peers, which the snap-confined Node helper is not. Optional: without it the page just polls.
+MPRIS_OK=0
+if [[ -x "${PYTHON}" ]] && "${PYTHON}" -I -c 'import gi; gi.require_version("Gio", "2.0"); from gi.repository import Gio' 2>/dev/null; then
+  MPRIS_OK=1
+  echo "==> systemd 사용자 서비스 작성: ${MPRIS_UNIT}"
+  cat > "${MPRIS_UNIT}" <<EOF
+[Unit]
+Description=LP Turntable MPRIS bridge (Spotify desktop app -> helper, read-only)
+PartOf=lp-turntable.service
+After=lp-turntable.service
+
+[Service]
+Type=simple
+ExecStart=${PYTHON} -I %h/.local/share/lp-turntable/server/mpris-bridge.py
+Environment=LPV_MPRIS_SOCK=%t/lp-turntable/mpris.sock
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+
+[Install]
+WantedBy=lp-turntable.service
+EOF
+else
+  echo "    python3-gi가 없어 MPRIS 브리지는 건너뜁니다 (곡 변경 반영은 폴링만 사용)." >&2
+  rm -f "${MPRIS_UNIT}"
+fi
+
 echo "==> 서비스 활성화/재시작"
 systemctl --user daemon-reload
 systemctl --user enable lp-turntable.service
 systemctl --user restart lp-turntable.service
+if [[ "${MPRIS_OK}" -eq 1 ]]; then
+  systemctl --user enable lp-turntable-mpris.service
+  systemctl --user restart lp-turntable-mpris.service
+fi
 
 echo "==> 바탕화면 항목 작성"
 mkdir -p "$(dirname "${AUTOSTART}")" "$(dirname "${APP}")"
