@@ -1,0 +1,7 @@
+node_modules/
+chrome-profile/
+*.raw
+.playwright-mcp/
+syswatch/
+.omc/
+*.log
